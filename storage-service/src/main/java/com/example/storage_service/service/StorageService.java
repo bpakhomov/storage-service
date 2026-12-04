@@ -13,33 +13,40 @@ import com.example.storage_service.exception.UserNotFoundException;
 import com.example.storage_service.mapper.StorageMapper;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
+import java.util.Arrays;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 
 @Service
 public class StorageService {
+    private static final int LOCK_STRIPES = 256;
     private static final long MIN_ID = 1L;
     private static final int MIN_VERSION = 1;
     private static final String NULL_JSON_LITERAL = "null";
 
     private final StorageDao storageDao;
+    private final Object[] storageLocks = createStorageLocks();
     private final StorageMapper storageMapper;
     private final UserDao userDao;
+    private final TransactionTemplate transactionTemplate;
 
-    public StorageService(StorageDao storageDao, StorageMapper storageMapper, UserDao userDao) {
+    public StorageService(StorageDao storageDao, StorageMapper storageMapper, UserDao userDao, TransactionTemplate transactionTemplate) {
         this.storageDao = storageDao;
         this.storageMapper = storageMapper;
         this.userDao = userDao;
+        this.transactionTemplate = transactionTemplate;
     }
 
-    @Transactional
     public Storage createNewVersion(CreateStorageVersionCommand command) {
         validateCreateCommand(command);
-        User user = loadUser(command.userId());
         StorageKey key = normalizeKey(new StorageKey(command.userId(), command.storageName()));
-        return saveNextVersion(user, key, command.settings());
+        synchronized (lockFor(key)) {
+            return transactionTemplate.execute(
+                    _ -> createNewVersionInTransaction(command.settings(), key)
+            );
+        }
     }
 
     @Transactional(readOnly = true)
@@ -83,14 +90,6 @@ public class StorageService {
         return versions.isEmpty() ? List.of() : versions;
     }
 
-    @Transactional
-    public void deprecateActualStorage(StorageKey key) {
-        StorageKey normalizedKey = normalizeAndValidateKey(key);
-        Storage actual = storageDao.findActualVersion(normalizedKey)
-                .orElseThrow(() -> buildStorageNotFound(normalizedKey));
-        deprecateEntity(actual);
-    }
-
     private void validateCreateCommand(CreateStorageVersionCommand command) {
         if (command == null) {
             throw new StorageValidationException("Create storage command must not be null");
@@ -103,6 +102,11 @@ public class StorageService {
     private User loadUser(long userId) {
         return userDao.findById(userId)
                 .orElseThrow(() -> new UserNotFoundException("User not found: " + userId));
+    }
+
+    private Storage createNewVersionInTransaction(String settings, StorageKey key) {
+        User user = loadUser(key.userId());
+        return saveNextVersion(user, key, settings);
     }
 
     private Storage saveNextVersion(User user, StorageKey key, String settings) {
@@ -145,6 +149,17 @@ public class StorageService {
         if (userId < MIN_ID) {
             throw new StorageValidationException("User id must be positive");
         }
+    }
+
+    private Object lockFor(StorageKey key) {
+        int index = Math.floorMod(key.hashCode(), LOCK_STRIPES);
+        return storageLocks[index];
+    }
+
+    private static Object[] createStorageLocks() {
+        Object[] monitors = new Object[LOCK_STRIPES];
+        Arrays.setAll(monitors, _ -> new Object());
+        return monitors;
     }
 
     private void validateStorageName(String storageName) {

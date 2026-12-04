@@ -18,6 +18,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.List;
 import java.util.Map;
@@ -48,7 +50,12 @@ class StorageServiceTest {
         storageDao = mock(StorageDao.class);
         storageMapper = mock(StorageMapper.class);
         userDao = mock(UserDao.class);
-        storageService = new StorageService(storageDao, storageMapper, userDao);
+        storageService = new StorageService(
+                storageDao,
+                storageMapper,
+                userDao,
+                new TransactionTemplate(mock(PlatformTransactionManager.class))
+        );
     }
 
     @Nested
@@ -314,34 +321,6 @@ class StorageServiceTest {
             List<Storage> versions = storageService.getStorageVersions(key);
 
             assertThat(versions).containsExactly(v2, v1);
-        }
-    }
-
-    @Nested
-    class DeprecateActualStorage {
-        @Test
-        void marksActualStorageDeprecated() {
-            User user = createUser();
-            StorageKey key = new StorageKey(USER_ID, STORAGE_NAME);
-            Storage actual = Storage.createInitial(user, STORAGE_NAME, INITIAL_SETTINGS);
-            when(storageDao.findActualVersion(key)).thenReturn(Optional.of(actual));
-
-            storageService.deprecateActualStorage(key);
-
-            assertThat(actual.getStatus()).isEqualTo(StorageStatus.DEPRECATED);
-            assertThat(actual.isActual()).isFalse();
-            verify(storageDao).update(actual);
-        }
-
-        @Test
-        void throwsWhenActualStorageMissing() {
-            StorageKey key = new StorageKey(USER_ID, STORAGE_NAME);
-            when(storageDao.findActualVersion(key)).thenReturn(Optional.empty());
-
-            assertThatThrownBy(() -> storageService.deprecateActualStorage(key))
-                    .isInstanceOf(StorageNotFoundException.class);
-
-            verify(storageDao, never()).update(any());
         }
     }
 
