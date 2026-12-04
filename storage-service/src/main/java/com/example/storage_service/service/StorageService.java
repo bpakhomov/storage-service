@@ -18,6 +18,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.Supplier;
 
 @Service
 public class StorageService {
@@ -42,11 +43,16 @@ public class StorageService {
     public Storage createNewVersion(CreateStorageVersionCommand command) {
         validateCreateCommand(command);
         StorageKey key = normalizeKey(new StorageKey(command.userId(), command.storageName()));
-        synchronized (lockFor(key)) {
-            return transactionTemplate.execute(
-                    _ -> createNewVersionInTransaction(command.settings(), key)
-            );
-        }
+        return executeLockedInTransaction(key, () -> createNewVersionInTransaction(command.settings(), key));
+    }
+
+    public StorageResponseDto activateStorageVersion(StorageKey key, int version) {
+        StorageKey normalizedKey = normalizeAndValidateKey(key);
+        validateVersion(version);
+        return executeLockedInTransaction(
+                normalizedKey,
+                () -> activateStorageVersionInTransaction(normalizedKey, version)
+        );
     }
 
     @Transactional(readOnly = true)
@@ -67,20 +73,15 @@ public class StorageService {
     }
 
     @Transactional(readOnly = true)
-    public List<Storage> getUserActualStorages(long userId) {
+    public List<StorageResponseDto> getUserActualStorages(long userId) {
         validateUserId(userId);
-        List<Storage> storages = storageDao.findAllActualByUserId(userId);
-        return storages.isEmpty() ? List.of() : storages;
+        return mapStoragesToDto(storageDao.findAllActualByUserId(userId));
     }
 
     @Transactional(readOnly = true)
     public List<StorageResponseDto> getAllUserStorages(long userId) {
         validateUserId(userId);
-        List<Storage> storages = storageDao.findAllByUserId(userId);
-        if (storages.isEmpty()) {
-            return List.of();
-        }
-        return storages.stream().map(storageMapper::toResponseDto).toList();
+        return mapStoragesToDto(storageDao.findAllByUserId(userId));
     }
 
     @Transactional(readOnly = true)
@@ -104,9 +105,26 @@ public class StorageService {
                 .orElseThrow(() -> new UserNotFoundException("User not found: " + userId));
     }
 
+    private <T> T executeLockedInTransaction(StorageKey key, Supplier<T> action) {
+        synchronized (lockFor(key)) {
+            return transactionTemplate.execute(_ -> action.get());
+        }
+    }
+
     private Storage createNewVersionInTransaction(String settings, StorageKey key) {
         User user = loadUser(key.userId());
         return saveNextVersion(user, key, settings);
+    }
+
+    private StorageResponseDto activateStorageVersionInTransaction(StorageKey key, int version) {
+        Storage target = storageDao.findVersion(key, version)
+                .orElseThrow(() -> buildVersionNotFound(key, version));
+        if (target.isActual()) {
+            return storageMapper.toResponseDto(target);
+        }
+        storageDao.findActualVersion(key).ifPresent(this::deprecateEntity);
+        target.markActual();
+        return storageMapper.toResponseDto(storageDao.update(target));
     }
 
     private Storage saveNextVersion(User user, StorageKey key, String settings) {
@@ -130,6 +148,13 @@ public class StorageService {
     private void deprecateEntity(Storage storage) {
         storage.markDeprecated();
         storageDao.update(storage);
+    }
+
+    private List<StorageResponseDto> mapStoragesToDto(List<Storage> storages) {
+        if (storages.isEmpty()) {
+            return List.of();
+        }
+        return storages.stream().map(storageMapper::toResponseDto).toList();
     }
 
     private StorageKey normalizeAndValidateKey(StorageKey key) {

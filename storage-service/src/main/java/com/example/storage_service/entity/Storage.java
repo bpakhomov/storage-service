@@ -61,6 +61,10 @@ public class Storage {
         this.status = StorageStatus.DEPRECATED;
     }
 
+    public void markActual() {
+        this.status = StorageStatus.ACTUAL;
+    }
+
     public boolean isActual() {
         return status == StorageStatus.ACTUAL;
     }

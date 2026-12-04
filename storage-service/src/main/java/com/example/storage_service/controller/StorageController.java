@@ -18,6 +18,7 @@ import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -54,7 +55,7 @@ public class StorageController {
     public ResponseEntity<List<StorageResponseDto>> getAllStorages(
             @AuthenticationPrincipal AuthUser user
     ) {
-        return ResponseEntity.status(HttpStatus.OK).body(storageService.getAllUserStorages(extractUserId(user)));
+        return ResponseEntity.status(HttpStatus.OK).body(storageService.getUserActualStorages(extractUserId(user)));
     }
 
     @GetMapping(value = "/{storageName}/options", params = "!version")
@@ -76,6 +77,17 @@ public class StorageController {
         StorageKey storageKey = new StorageKey(extractUserId(user), storageName);
         StorageResponseDto storage = storageService.getStorageByVersion(storageKey, version);
         return ResponseEntity.status(HttpStatus.OK).body(storage.settings());
+    }
+
+    @PatchMapping(value = "/{storageName}/options", params = "version")
+    public ResponseEntity<StorageResponseDto> activateStorageVersion(
+            @AuthenticationPrincipal AuthUser user,
+            @PathVariable String storageName,
+            @RequestParam int version
+    ) {
+        StorageKey storageKey = new StorageKey(extractUserId(user), storageName);
+        StorageResponseDto activated = storageService.activateStorageVersion(storageKey, version);
+        return ResponseEntity.status(HttpStatus.OK).body(activated);
     }
 
     @ExceptionHandler({StorageNotFoundException.class, UserNotFoundException.class})

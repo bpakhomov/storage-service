@@ -266,12 +266,24 @@ class StorageServiceTest {
         void returnsMultipleActualStoragesForSingleUser() {
             User user = createUser();
             Storage first = Storage.createInitial(user, "first", INITIAL_SETTINGS);
+            first.setId(1L);
             Storage second = Storage.createInitial(user, "second", UPDATED_SETTINGS);
+            second.setId(2L);
+            StorageResponseDto firstDto = new StorageResponseDto(
+                    1L, "first", Map.of("theme", "dark"), 1, StorageStatus.ACTUAL
+            );
+            StorageResponseDto secondDto = new StorageResponseDto(
+                    2L, "second", Map.of("theme", "light"), 1, StorageStatus.ACTUAL
+            );
             when(storageDao.findAllActualByUserId(USER_ID)).thenReturn(List.of(first, second));
+            when(storageMapper.toResponseDto(first)).thenReturn(firstDto);
+            when(storageMapper.toResponseDto(second)).thenReturn(secondDto);
 
-            List<Storage> storages = storageService.getUserActualStorages(USER_ID);
+            List<StorageResponseDto> storages = storageService.getUserActualStorages(USER_ID);
 
-            assertThat(storages).containsExactly(first, second);
+            assertThat(storages).containsExactly(firstDto, secondDto);
+            verify(storageMapper).toResponseDto(first);
+            verify(storageMapper).toResponseDto(second);
         }
 
         @Test
