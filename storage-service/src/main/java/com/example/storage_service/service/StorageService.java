@@ -13,46 +13,48 @@ import com.example.storage_service.exception.UserNotFoundException;
 import com.example.storage_service.mapper.StorageMapper;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.transaction.support.TransactionTemplate;
 
-import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
-import java.util.function.Supplier;
 
 @Service
 public class StorageService {
-    private static final int LOCK_STRIPES = 256;
     private static final long MIN_ID = 1L;
     private static final int MIN_VERSION = 1;
     private static final String NULL_JSON_LITERAL = "null";
 
     private final StorageDao storageDao;
-    private final Object[] storageLocks = createStorageLocks();
     private final StorageMapper storageMapper;
     private final UserDao userDao;
-    private final TransactionTemplate transactionTemplate;
 
-    public StorageService(StorageDao storageDao, StorageMapper storageMapper, UserDao userDao, TransactionTemplate transactionTemplate) {
+    public StorageService(StorageDao storageDao, StorageMapper storageMapper, UserDao userDao) {
         this.storageDao = storageDao;
         this.storageMapper = storageMapper;
         this.userDao = userDao;
-        this.transactionTemplate = transactionTemplate;
     }
 
+    @Transactional
     public Storage createNewVersion(CreateStorageVersionCommand command) {
         validateCreateCommand(command);
         StorageKey key = normalizeKey(new StorageKey(command.userId(), command.storageName()));
-        return executeLockedInTransaction(key, () -> createNewVersionInTransaction(command.settings(), key));
+        User user = loadUser(key.userId());
+        storageDao.lockByKey(key);
+        return saveNextVersion(user, key, command.settings());
     }
 
+    @Transactional
     public StorageResponseDto activateStorageVersion(StorageKey key, int version) {
         StorageKey normalizedKey = normalizeAndValidateKey(key);
         validateVersion(version);
-        return executeLockedInTransaction(
-                normalizedKey,
-                () -> activateStorageVersionInTransaction(normalizedKey, version)
-        );
+        storageDao.lockByKey(normalizedKey);
+        Storage target = storageDao.findVersion(normalizedKey, version)
+                .orElseThrow(() -> buildVersionNotFound(normalizedKey, version));
+        if (target.isActual()) {
+            return storageMapper.toResponseDto(target);
+        }
+        storageDao.findActualVersion(normalizedKey).ifPresent(this::deprecateEntity);
+        target.markActual();
+        return storageMapper.toResponseDto(storageDao.update(target));
     }
 
     @Transactional(readOnly = true)
@@ -105,28 +107,6 @@ public class StorageService {
                 .orElseThrow(() -> new UserNotFoundException("User not found: " + userId));
     }
 
-    private <T> T executeLockedInTransaction(StorageKey key, Supplier<T> action) {
-        synchronized (lockFor(key)) {
-            return transactionTemplate.execute(_ -> action.get());
-        }
-    }
-
-    private Storage createNewVersionInTransaction(String settings, StorageKey key) {
-        User user = loadUser(key.userId());
-        return saveNextVersion(user, key, settings);
-    }
-
-    private StorageResponseDto activateStorageVersionInTransaction(StorageKey key, int version) {
-        Storage target = storageDao.findVersion(key, version)
-                .orElseThrow(() -> buildVersionNotFound(key, version));
-        if (target.isActual()) {
-            return storageMapper.toResponseDto(target);
-        }
-        storageDao.findActualVersion(key).ifPresent(this::deprecateEntity);
-        target.markActual();
-        return storageMapper.toResponseDto(storageDao.update(target));
-    }
-
     private Storage saveNextVersion(User user, StorageKey key, String settings) {
         Optional<Storage> latest = storageDao.findLatestVersion(key);
         if (latest.isEmpty()) {
@@ -174,17 +154,6 @@ public class StorageService {
         if (userId < MIN_ID) {
             throw new StorageValidationException("User id must be positive");
         }
-    }
-
-    private Object lockFor(StorageKey key) {
-        int index = Math.floorMod(key.hashCode(), LOCK_STRIPES);
-        return storageLocks[index];
-    }
-
-    private static Object[] createStorageLocks() {
-        Object[] monitors = new Object[LOCK_STRIPES];
-        Arrays.setAll(monitors, _ -> new Object());
-        return monitors;
     }
 
     private void validateStorageName(String storageName) {

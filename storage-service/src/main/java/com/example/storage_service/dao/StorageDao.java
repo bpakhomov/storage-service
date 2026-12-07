@@ -13,6 +13,7 @@ import java.util.Optional;
 @Repository
 public class StorageDao extends BaseDao<Storage> {
     private static final int SINGLE_RESULT_LIMIT = 1;
+    private static final String STORAGE_LOCK_KEY_PREFIX = "storage:";
 
     public StorageDao(SessionFactory sessionFactory) {
         super(sessionFactory, Storage.class);
@@ -71,6 +72,16 @@ public class StorageDao extends BaseDao<Storage> {
         )
                 .setParameter("version", version)
                 .uniqueResultOptional();
+    }
+
+    public void lockByKey(StorageKey key) {
+        String lockKey = STORAGE_LOCK_KEY_PREFIX + key.userId() + ":" + key.storageName();
+        currentSession()
+                .createNativeQuery(
+                        "select pg_advisory_xact_lock(hashtextextended(:lockKey, 0))",
+                        Object.class)
+                .setParameter("lockKey", lockKey)
+                .uniqueResult();
     }
 
     private SelectionQuery<Storage> createKeyedQuery(String query, StorageKey key) {
