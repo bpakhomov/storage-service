@@ -13,6 +13,7 @@ import com.example.storage_service.exception.UserNotFoundException;
 import com.example.storage_service.mapper.StorageMapper;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.List;
 import java.util.Optional;
@@ -26,35 +27,33 @@ public class StorageService {
     private final StorageDao storageDao;
     private final StorageMapper storageMapper;
     private final UserDao userDao;
+    private final TransactionTemplate transactionTemplate;
+    private final RedissonService redissonService;
 
-    public StorageService(StorageDao storageDao, StorageMapper storageMapper, UserDao userDao) {
+    public StorageService(StorageDao storageDao, StorageMapper storageMapper, UserDao userDao, TransactionTemplate transactionTemplate, RedissonService redissonService) {
         this.storageDao = storageDao;
         this.storageMapper = storageMapper;
         this.userDao = userDao;
+        this.transactionTemplate = transactionTemplate;
+        this.redissonService = redissonService;
     }
 
-    @Transactional
-    public Storage createNewVersion(CreateStorageVersionCommand command) {
+    public StorageResponseDto createNewVersion(CreateStorageVersionCommand command) {
         validateCreateCommand(command);
         StorageKey key = normalizeKey(new StorageKey(command.userId(), command.storageName()));
-        User user = loadUser(key.userId());
-        storageDao.lockByKey(key);
-        return saveNextVersion(user, key, command.settings());
-    }
+        return redissonService.executeWithLock(key, () -> transactionTemplate.execute(_ ->
+                        createNewVersionInTransaction(key, command.settings())
+                )
+        );
+       }
 
-    @Transactional
     public StorageResponseDto activateStorageVersion(StorageKey key, int version) {
         StorageKey normalizedKey = normalizeAndValidateKey(key);
         validateVersion(version);
-        storageDao.lockByKey(normalizedKey);
-        Storage target = storageDao.findVersion(normalizedKey, version)
-                .orElseThrow(() -> buildVersionNotFound(normalizedKey, version));
-        if (target.isActual()) {
-            return storageMapper.toResponseDto(target);
-        }
-        storageDao.findActualVersion(normalizedKey).ifPresent(this::deprecateEntity);
-        target.markActual();
-        return storageMapper.toResponseDto(storageDao.update(target));
+        return redissonService.executeWithLock(normalizedKey, () -> transactionTemplate.execute(_ ->
+                    activateVersionInTransaction(normalizedKey, version)
+                )
+        );
     }
 
     @Transactional(readOnly = true)
@@ -91,6 +90,22 @@ public class StorageService {
         StorageKey normalizedKey = normalizeAndValidateKey(key);
         List<Storage> versions = storageDao.findVersions(normalizedKey);
         return versions.isEmpty() ? List.of() : versions;
+    }
+
+    private StorageResponseDto createNewVersionInTransaction(StorageKey key, String settings) {
+        User user = loadUser(key.userId());
+        return storageMapper.toResponseDto(saveNextVersion(user, key, settings));
+    }
+
+    private StorageResponseDto activateVersionInTransaction(StorageKey key, int version) {
+        Storage target = storageDao.findVersion(key, version)
+                .orElseThrow(() -> buildVersionNotFound(key, version));
+        if (target.isActual()) {
+            return storageMapper.toResponseDto(target);
+        }
+        storageDao.findActualVersion(key).ifPresent(this::deprecateEntity);
+        target.markActual();
+        return storageMapper.toResponseDto(storageDao.update(target));
     }
 
     private void validateCreateCommand(CreateStorageVersionCommand command) {

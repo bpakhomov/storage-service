@@ -3,7 +3,7 @@ package com.example.storage_service.controller;
 import com.example.storage_service.dto.StorageKey;
 import com.example.storage_service.dto.StorageResponseDto;
 import com.example.storage_service.dto.request.StorageRequestDto;
-import com.example.storage_service.entity.Storage;
+import com.example.storage_service.exception.StorageLockException;
 import com.example.storage_service.exception.StorageNotFoundException;
 import com.example.storage_service.exception.StorageValidationException;
 import com.example.storage_service.exception.UserNotFoundException;
@@ -16,14 +16,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.MissingServletRequestParameterException;
-import org.springframework.web.bind.annotation.ExceptionHandler;
-import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.PatchMapping;
-import org.springframework.web.bind.annotation.PathVariable;
-import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.RequestBody;
-import org.springframework.web.bind.annotation.RequestParam;
-import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.bind.annotation.*;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 
 import java.util.List;
@@ -47,8 +40,8 @@ public class StorageController {
             @RequestBody StorageRequestDto storageRequest
     ) {
         long userId = extractUserId(authUser);
-        Storage storage = storageService.createNewVersion(storageMapper.toCreateCommand(userId, storageRequest));
-        return ResponseEntity.status(HttpStatus.CREATED).body(storageMapper.toResponseDto(storage));
+        StorageResponseDto storage = storageService.createNewVersion(storageMapper.toCreateCommand(userId, storageRequest));
+        return ResponseEntity.status(HttpStatus.CREATED).body(storage);
     }
 
     @GetMapping("/page")
@@ -113,6 +106,11 @@ public class StorageController {
     @ExceptionHandler(HttpMessageNotReadableException.class)
     public ProblemDetail handleUnreadableBody(HttpMessageNotReadableException exception) {
         return buildBadRequest(INVALID_REQUEST_BODY_MESSAGE);
+    }
+
+    @ExceptionHandler(StorageLockException.class)
+    public ProblemDetail handleLockTimeout(RuntimeException exception) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, exception.getMessage());
     }
 
     private static long extractUserId(AuthUser authUser) {
