@@ -1,0 +1,8 @@
+.git
+.gitignore
+.idea
+target
+postgres-init
+AGENTS.md
+docker-compose.yml
+HELP.md

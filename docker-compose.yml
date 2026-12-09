@@ -1,7 +1,7 @@
 services:
   storage-service:
     build:
-      context: ./storage-service
+      context: .
       dockerfile: Dockerfile
     container_name: storage-service
     ports:
