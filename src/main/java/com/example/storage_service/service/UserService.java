@@ -7,9 +7,12 @@ import com.example.storage_service.entity.UserStatus;
 import com.example.storage_service.exception.DuplicateUsernameException;
 import com.example.storage_service.exception.StorageValidationException;
 import com.example.storage_service.exception.UserNotFoundException;
+import org.hibernate.exception.ConstraintViolationException;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.List;
 import java.util.Optional;
@@ -20,19 +23,20 @@ public class UserService {
 
     private final UserDao userDao;
     private final PasswordEncoder passwordEncoder;
+    private final TransactionTemplate transactionTemplate;
 
-    public UserService(UserDao userDao, PasswordEncoder passwordEncoder) {
+    public UserService(UserDao userDao, PasswordEncoder passwordEncoder, TransactionTemplate transactionTemplate) {
         this.userDao = userDao;
         this.passwordEncoder = passwordEncoder;
+        this.transactionTemplate = transactionTemplate;
     }
 
-    @Transactional
     public User registerUser(RegisterUserCommand command) {
         validateRegisterCommand(command);
         String username = command.username().trim();
-        ensureUsernameAvailable(username);
+        verifyUsernameAvailable(username);
         String encodedPassword = passwordEncoder.encode(command.password());
-        return userDao.save(new User(username, encodedPassword));
+        return saveUser(username, encodedPassword);
     }
 
     @Transactional(readOnly = true)
@@ -82,10 +86,30 @@ public class UserService {
         validateRequiredText(command.password(), "Password must not be blank");
     }
 
+    private void verifyUsernameAvailable(String username) {
+        transactionTemplate.executeWithoutResult(_ -> ensureUsernameAvailable(username));
+    }
+
     private void ensureUsernameAvailable(String username) {
         if (userDao.findByUsername(username).isPresent()) {
             throw new DuplicateUsernameException("Username already exists: " + username);
         }
+    }
+
+    private User saveUser(String username, String encodedPassword) {
+        try {
+            return persistUser(username, encodedPassword);
+        } catch (DataIntegrityViolationException | ConstraintViolationException exception) {
+            throw new DuplicateUsernameException("Username already exists: " + username);
+        }
+    }
+
+    private User persistUser(String username, String encodedPassword) {
+        User saved = transactionTemplate.execute(_ -> userDao.save(new User(username, encodedPassword)));
+        if (saved == null) {
+            throw new IllegalStateException("Saved user must not be null");
+        }
+        return saved;
     }
 
     private User updateStatus(long userId, UserStatus status) {

@@ -13,7 +13,11 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.InOrder;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.List;
 import java.util.Optional;
@@ -21,6 +25,7 @@ import java.util.Optional;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -35,13 +40,17 @@ class UserServiceTest {
 
     private UserDao userDao;
     private PasswordEncoder passwordEncoder;
+    private PlatformTransactionManager transactionManager;
+    private TransactionTemplate transactionTemplate;
     private UserService userService;
 
     @BeforeEach
     void setUp() {
         userDao = mock(UserDao.class);
         passwordEncoder = mock(PasswordEncoder.class);
-        userService = new UserService(userDao, passwordEncoder);
+        transactionManager = mock(PlatformTransactionManager.class);
+        transactionTemplate = new TransactionTemplate(transactionManager);
+        userService = new UserService(userDao, passwordEncoder, transactionTemplate);
     }
 
     @Nested
@@ -58,6 +67,20 @@ class UserServiceTest {
             assertThat(saved.getPassword()).isEqualTo(ENCODED_PASSWORD);
             assertThat(saved.getStatus()).isEqualTo(UserStatus.ACTIVE);
             verify(userDao).save(saved);
+            InOrder executionOrder = inOrder(transactionManager, passwordEncoder);
+            executionOrder.verify(transactionManager).commit(any());
+            executionOrder.verify(passwordEncoder).encode(PASSWORD);
+            executionOrder.verify(transactionManager).commit(any());
+        }
+
+        @Test
+        void throwsDuplicateUsernameWhenSaveFailsWithDataIntegrityViolation() {
+            when(userDao.findByUsername(USERNAME)).thenReturn(Optional.empty());
+            when(passwordEncoder.encode(PASSWORD)).thenReturn(ENCODED_PASSWORD);
+            when(userDao.save(any(User.class))).thenThrow(new DataIntegrityViolationException("duplicate username"));
+
+            assertThatThrownBy(() -> userService.registerUser(new RegisterUserCommand(USERNAME, PASSWORD)))
+                    .isInstanceOf(DuplicateUsernameException.class);
         }
 
         @Test
